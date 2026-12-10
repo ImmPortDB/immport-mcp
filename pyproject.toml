@@ -1,7 +1,7 @@
 [project]
 name = "immport-mcp"
 # The public export (scripts/export_public.py) sets this from VERSION on each release.
-version = "1.4.0"
+version = "1.4.1"
 description = "MCP server for ImmPort, the NIAID immunology data repository: search studies, fetch study data, assay results and files"
 readme = "README.md"
 requires-python = ">=3.11"

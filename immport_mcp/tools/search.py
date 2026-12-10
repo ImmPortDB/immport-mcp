@@ -29,6 +29,56 @@ from immport_mcp.services.immport_client import api_get, shape_search_response
 from immport_mcp.telemetry.tool_metrics import record_tool_metric
 
 
+# Exact-value filters: request parameter -> facet (aggregation) holding every stored value.
+_HINT_FILTERS = {
+    "conditionOrDisease": "condition_or_disease", "programName": "program_name",
+    "researchFocus": "research_focus", "species": "species", "assayMethod": "assay_method",
+    "biosampleType": "biosample_type", "race": "race", "ethnicity": "ethnicity", "sex": "gender",
+}
+
+
+async def zero_result_hint(endpoint: str, params: dict) -> dict | None:
+    """When a search finds nothing, say which filter value is the likely cause.
+
+    Each exact-value filter is checked against the stored values (one unfiltered facet query,
+    cached): a value stored with different case, or stored values containing the given text
+    (e.g. 'HIPC' -> the full program names), are suggested. If every value exists, the
+    filters only match nothing in combination.
+    """
+    given = {agg: params[p] for p, agg in _HINT_FILTERS.items() if params.get(p)}
+    if not given:
+        return None
+    try:
+        everything = await api_get(endpoint, params={"pageSize": 0, "includeFacets": True}, requires_auth=False)
+    except Exception:
+        return None
+    aggs = everything.get("aggregations", {}) if isinstance(everything, dict) else {}
+    suggestions: dict = {}
+    for agg, values in given.items():
+        buckets = (aggs.get(agg) or {}).get("buckets") or []
+        known = [b["key"] for b in buckets if isinstance(b, dict) and isinstance(b.get("key"), str)]
+        by_lower = {k.lower(): k for k in known}
+        for value in values:
+            if value in known:
+                continue
+            if value.lower() in by_lower:
+                suggestions[f"{agg}={value!r}"] = [by_lower[value.lower()]]
+                continue
+            words = value.lower().split()
+            matches = [k for k in known if all(w in k.lower() for w in words)]
+            suggestions[f"{agg}={value!r}"] = matches[:8] or "no stored value contains this text"
+    if suggestions:
+        return {
+            "hint": "No results. These filter values are not stored values; filters need a full stored "
+                    "value. Suggested stored values are listed; or use term= for free-text search.",
+            "suggestions": suggestions,
+        }
+    return {
+        "hint": "No results. Every filter value exists, but no record matches all filters together. "
+                "Remove one filter at a time to find the one that empties the result.",
+    }
+
+
 def register(mcp: FastMCP) -> None:
 
     @mcp.tool(
@@ -42,23 +92,30 @@ def register(mcp: FastMCP) -> None:
             "Key parameters:\n"
             "- term: partial matching by default ('flu' finds 'influenza'); "
             "  use quotes for exact phrase (e.g. '\"influenza vaccine\"')\n"
-            "- research_focus: e.g. 'Vaccine Response', 'Allergy', 'Autoimmune' "
-            "  (use lookup_research_focus() for valid values)\n"
-            "- condition_or_disease: disease/condition name, e.g. 'Influenza', 'Atopic Dermatitis' "
-            "  (use lookup_disease() for valid values)\n"
-            "- program_name: NIH program name, e.g. 'HIPC', 'ITN', 'SeroNet'\n"
-            "- clinical_trial: 'Y' or 'N' to filter to clinical trials only\n"
+            "- research_focus: e.g. 'Vaccine Response', 'Atopy/Allergy', 'Autoimmune' "
+            "  (use the research_focus facet for valid values)\n"
+            "- condition_or_disease: the full stored disease name, any case: e.g. 'rheumatoid arthritis', "
+            "  'influenza', 'atopic dermatitis', 'COVID-19'. Part of a name matches nothing ('arthritis' "
+            "  alone returns 0); get exact values from facets=['condition_or_disease'] on a broad search "
+            "  (e.g. term='arthritis'). Prefer this filter to term for diseases.\n"
+            "- program_name: the full stored program name, any case, often long: e.g. 'SeroNet', "
+            "  'Human Immunology Project Consortium (HIPC) RFA-AI-15-041' ('HIPC' alone returns 0); "
+            "  get values from facets=['program_name']\n"
+            "- A search that returns 0 includes `hint` and `suggestions`: the stored values that match a "
+            "  filter value in another case or contain its text. Retry with one of them.\n"
+            "- clinical_trial: ['Y'] or ['N'] (a list) to filter to clinical trials only\n"
             "- species: e.g. 'Homo sapiens', 'Mus musculus' (use lookup_controlled_vocabulary('lkSpecies'))\n"
             "- sex: 'Female', 'Male', 'Unknown' (use lookup_controlled_vocabulary('lkSex'))\n"
             "- race: e.g. 'White', 'Black or African American' (use lookup_controlled_vocabulary('lkRace'))\n"
             "- ethnicity: e.g. 'Hispanic or Latino' (use lookup_controlled_vocabulary('lkEthnicity'))\n"
-            "- min_age: minimum subject age filter (numeric)\n"
-            "- age_range: age range string filter\n"
+            "- min_age: minimum subject age filter (numeric); currently not applied by the search API, "
+            "  use age_range instead\n"
+            "- age_range: an 'age' facet bucket such as '60 - 69'; matches studies whose age range overlaps it\n"
             "- assay_method: measurement technique, e.g. 'Flow Cytometry', 'ELISA', 'RNA sequencing' "
             "  (use lookup_controlled_vocabulary('lkExpMeasurementTech'))\n"
-            "- biosample_type: e.g. 'PBMC', 'Whole Blood', 'Serum' (use lookup_controlled_vocabulary('lkSampleType'))\n"
-            "- has_assessment: 'Y' or 'N'\n"
-            "- has_lab_test: 'Y' or 'N'\n"
+            "- biosample_type: e.g. 'PBMC', 'Whole blood', 'Serum' (use lookup_controlled_vocabulary('lkSampleType'))\n"
+            "- has_assessment: ['Y'] or ['N'] (a list)\n"
+            "- has_lab_test: ['Y'] or ['N'] (a list)\n"
             "- study_accession: filter by specific study IDs, e.g. ['SDY1', 'SDY2']\n"
             "- subject_accession: filter by specific subject IDs, e.g. ['SUB00240']\n"
             "- facets: list of facet names to compute, e.g. ['assay_method', 'condition_or_disease']. "
@@ -86,8 +143,9 @@ def register(mcp: FastMCP) -> None:
             "    latest_data_release_version_number (numeric release version, use desc for latest),\n"
             "    initial_data_release_date (date — use desc for newest additions),\n"
             "    initial_data_release_version_number (numeric),\n"
-            "    brief_title, min_age, max_age, condition_or_disease, research_focus,\n"
-            "    species, study_pi, actual_enrollment, planned_visit_total_count, shared_subject_count\n"
+            "    study_size (numeric), min_age, max_age, condition_or_disease, research_focus,\n"
+            "    species, program_name, actual_enrollment, planned_visit_total_count, shared_subject_count.\n"
+            "    Text fields such as brief_title and study_pi can't be sorted (the API rejects them).\n"
             "- sort_field_direction: 'asc' (default) or 'desc'\n"
             "- search_fields: limit text search to specific fields (comma-separated)\n"
             "- source_fields: list of fields to return (e.g. ['study_accession', 'brief_title']). "
@@ -217,7 +275,7 @@ def register(mcp: FastMCP) -> None:
         if source_fields:
             params["sourceFields"] = source_fields
         result = await api_get("/api/search/study", params=params, requires_auth=False)
-        return shape_search_response(
+        shaped = shape_search_response(
             result,
             item_key="studies",
             facets=facets,
@@ -225,6 +283,9 @@ def register(mcp: FastMCP) -> None:
             include_score=include_score,
             include_highlights=include_highlights,
         )
+        if isinstance(shaped, dict) and shaped.get("total") == 0:
+            shaped.update(await zero_result_hint("/api/search/study", params) or {})
+        return shaped
 
     @mcp.tool(
         description=(
@@ -238,10 +299,12 @@ def register(mcp: FastMCP) -> None:
             "- term: partial matching by default; use quotes for exact phrase\n"
             "- study_accession: filter by specific study IDs, e.g. ['SDY1', 'SDY2']\n"
             "- subject_accession: filter by specific subject IDs, e.g. ['SUB00240']\n"
-            "- research_focus: e.g. 'Vaccine Response', 'Allergy'\n"
-            "- condition_or_disease: disease/condition name (use lookup_controlled_vocabulary('lkDisease'))\n"
-            "- program_name: NIH program name, e.g. 'HIPC', 'SeroNet'\n"
-            "- clinical_trial: 'Y' or 'N'\n"
+            "- research_focus: e.g. 'Vaccine Response', 'Atopy/Allergy' (get values from facets=['research_focus'])\n"
+            "- condition_or_disease: the full stored disease name, any case, e.g. 'rheumatoid arthritis' "
+            "  ('arthritis' alone returns 0); get values from facets=['condition_or_disease']\n"
+            "- program_name: the full stored program name, any case, e.g. 'SeroNet' ('HIPC' alone returns 0); "
+            "  get values from facets=['program_name']. A search that returns 0 includes `suggestions`.\n"
+            "- clinical_trial: ['Y'] or ['N'] (a list)\n"
             "- sex: 'Female', 'Male', 'Unknown' (use lookup_controlled_vocabulary('lkSex'))\n"
             "- race: e.g. 'White', 'Black or African American' (use lookup_controlled_vocabulary('lkRace'))\n"
             "- ethnicity: e.g. 'Hispanic or Latino' (use lookup_controlled_vocabulary('lkEthnicity'))\n"
@@ -250,9 +313,9 @@ def register(mcp: FastMCP) -> None:
             "- age_range: age range string filter\n"
             "- assay_method: measurement technique, e.g. 'Flow Cytometry', 'ELISA' "
             "  (use lookup_controlled_vocabulary('lkExpMeasurementTech'))\n"
-            "- biosample_type: e.g. 'PBMC', 'Whole Blood' (use lookup_controlled_vocabulary('lkSampleType'))\n"
-            "- has_assessment: 'Y' or 'N'\n"
-            "- has_lab_test: 'Y' or 'N'\n"
+            "- biosample_type: e.g. 'PBMC', 'Whole blood' (use lookup_controlled_vocabulary('lkSampleType'))\n"
+            "- has_assessment: ['Y'] or ['N'] (a list)\n"
+            "- has_lab_test: ['Y'] or ['N'] (a list)\n"
             "- facets: list of facet names to compute, e.g. ['assay_method', 'condition_or_disease']. "
             "  Omit this (default) for discovery/lookup queries — no aggregations are computed, "
             "  which keeps responses small and fast. Only request facets when the question is about "
@@ -385,6 +448,9 @@ def register(mcp: FastMCP) -> None:
         if source_fields:
             params["sourceFields"] = source_fields
         result = await api_get("/api/search/subject", params=params, requires_auth=False)
-        return shape_search_response(
+        shaped = shape_search_response(
             result, item_key="subjects", facets=facets, facet_limit=facet_limit, include_score=include_score
         )
+        if isinstance(shaped, dict) and shaped.get("total") == 0:
+            shaped.update(await zero_result_hint("/api/search/subject", params) or {})
+        return shaped

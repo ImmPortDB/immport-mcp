@@ -26,7 +26,7 @@ Find all ImmPort studies related to "{topic}" and produce a structured summary.
    - `lookup_controlled_vocabulary("lkDisease")` — find exact disease term matching "{topic}"
    - `search_studies(term="{topic}", page_size=25, source_fields=["study_accession", "brief_title", "condition_or_disease", "research_focus", "assay_method", "actual_enrollment", "has_lab_test", "has_assessment"])`
 
-2. Check hits.total.value — if total > 25, issue another call with from_record=25.
+2. Check `total` — if total > 25, issue another call with from_record=25.
    Use exact vocabulary terms from step 1 to refine:
    - `search_studies(condition_or_disease=["<exact_term>"], page_size=25, source_fields=[...])`
 
@@ -75,7 +75,7 @@ Issue ALL of these IN PARALLEL (they are independent, JSON responses, no downloa
 ```
 get_study_data("{study_accession}", resource="arm")             # cohorts/treatment groups
 get_study_data("{study_accession}", resource="planned_visits")  # visit schedule
-get_study_data("{study_accession}", resource="subjects")        # demographics
+get_study_data("{study_accession}", resource="demographic")     # demographics
 get_study_data("{study_accession}", resource="experiments")     # assay types performed
 get_study_data("{study_accession}", resource="adverse_events")  # AE profile
 get_study_data("{study_accession}", resource="immune_exposure") # vaccines/infections
@@ -108,7 +108,6 @@ Issue assay calls IN PARALLEL if multiple assay types are present:
 | PCR / Q-PCR | pcr |
 | Luminex / MBAA / Cytokine | mbaa |
 | Mass Spectrometry | mass_spectrometry |
-| Lab Tests (clinical) | lab_test |
 
 ```
 get_assay_results(assay_type="<technique>", study_accession=["{study_accession}"])
@@ -173,7 +172,8 @@ Compare immune responses to **{pathogen_or_vaccine}** across multiple ImmPort st
    - `lookup_controlled_vocabulary("lkExpMeasurementTech")` — find exact assay technique names
    - `search_studies(term="{pathogen_or_vaccine}", page_size=50, source_fields=["study_accession", "brief_title", "assay_method", "actual_enrollment", "condition_or_disease"])`
 
-2. Check hits.total.value — page if needed. Filter results to studies with assay data.
+2. Check `total` — page if needed. Filter results to studies with assay data
+   (`get_study_data_availability` gives per-table counts for up to 20 studies in one call).
 
 3. Issue IN PARALLEL for all candidate studies:
    - `get_study_data(study_accession, resource="experiments")` for each
@@ -230,7 +230,7 @@ Compare immune responses to **{pathogen_or_vaccine}** across multiple ImmPort st
         gender: str = "",
         species: str = "Homo sapiens",
     ) -> str:
-        gender_str = f", gender=['{gender}']" if gender else ""
+        gender_str = f", sex=['{gender}']" if gender else ""
         return f"""
 You are building a cross-study subject cohort for immunological analysis in ImmPort.
 
@@ -246,10 +246,10 @@ You are building a cross-study subject cohort for immunological analysis in ImmP
    - `lookup_controlled_vocabulary("lkDisease")` — find exact term for "{condition}"
    - `lookup_controlled_vocabulary("lkResearchFocus")` — alternate focus term
    - `lookup_controlled_vocabulary("lkSpecies")` — confirm species name
-   - `search_subjects(term="{condition}", species=["{species}"]{gender_str}, page_size=100, source_fields=["study_accession", "subject_accession", "sex", "race", "min_age", "max_age", "condition_or_disease"])`
+   - `search_subjects(condition_or_disease=["<full stored disease name, any case>"], species=["{species}"]{gender_str}, page_size=100, source_fields=["study_accession", "subject_accession", "sex", "race", "min_age", "max_age", "condition_or_disease"])`
 
-2. Check hits.total.value — if total > 100, page with from_record=100, 200, etc.
-   Extract unique `study_accession` values from the hits.
+2. Check `total` — if total > 100, page with from_record=100, 200, etc.
+   Extract unique `study_accession` values from the subjects.
 
 3. For each unique study, issue ALL of these IN PARALLEL:
    - `get_study_data(study_accession, resource="summary")` — confirm it matches criteria
@@ -260,7 +260,7 @@ You are building a cross-study subject cohort for immunological analysis in ImmP
    fields from subject records.
 
 5. For subjects of interest, retrieve clinical data IN PARALLEL across studies:
-   - `get_assay_results(assay_type="lab_test", study_accession=[list])` — clinical labs
+   - `get_study_data(study_accession, resource="lab_tests")` — clinical labs (large; one study per call)
    - `get_study_data(study_accession, resource="adverse_events")` — safety profile
 
 ## Output
@@ -344,7 +344,7 @@ get_study_files(action="manifest", study_accession="{study_accession}", file_typ
 ```
 
 ## Notes
-- Signed URLs are time-limited (~1 hour) — download promptly after receiving the URL
+- Signed URLs expire after 7 days; anyone with the link can download until then
 - ImmPort enforces a per-file daily download limit — avoid redundant calls
 - For integrity verification, cross-check file sizes against `filesizeBytes` in the manifest
 """

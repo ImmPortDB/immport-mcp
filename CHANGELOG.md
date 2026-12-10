@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1
+
+- Search filters (condition, program, research focus, species, ...) and assay result filters
+  ignore case. A search that returns 0 suggests the stored values that match a filter value
+  in another case or contain its text (e.g. `program_name='HIPC'` → the full HIPC program names).
+- Errors from the ImmPort API include its message (e.g. the allowed sort fields), so the
+  request can be corrected.
+- `get_assay_results`: the sex, subject-age and time filters are applied by the API.
+- `get_study_files`: guidance on downloading from a hosted chat versus a local agent.
+- Tool documentation matches the data: condition and program examples, sort fields, age filters.
+
 ## 1.4.0
 
 First public release on PyPI (`uvx immport-mcp`).

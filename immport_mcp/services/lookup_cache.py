@@ -40,7 +40,7 @@ LOOKUP_TABLES: dict[str, str] = {
     "lkDiseaseStage":         "Disease stage values",
     "lkResearchFocus":        "Research focus areas (e.g. Vaccine Response, Allergy)",
     # Sample / biosample
-    "lkSampleType":           "Biosample types (e.g. PBMC, Whole Blood, Serum)",
+    "lkSampleType":           "Biosample types (e.g. PBMC, Whole blood, Serum)",
     "lkSourceType":           "Source types (e.g. File, Public Repository)",
     # Experiment / assay
     "lkExpMeasurementTech":   "Measurement techniques (e.g. Flow Cytometry, ELISA, RNA sequencing)",

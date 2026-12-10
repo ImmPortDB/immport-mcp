@@ -106,13 +106,13 @@ search_studies(term="influenza vaccine", assay_method=["Flow Cytometry"])
 For quick structured lookups, individual API calls are preferred over downloading:
 ```
   get_study_data("SDY305", resource="summary")         # fast single-field check
-  get_assay_results(assay_type="fcs_analyzed", study_accession=["SDY305"])
+  get_assay_results(assay_type="hai", study_accession=["SDY305"], summarize=True)
 ```
 
 ### 2. Cross-Study Cohort Discovery
 ```
-search_subjects(sex=["Female"], race=["White"], condition_or_disease=["Influenza"])
-  → group by study_accession from hits
+search_subjects(sex=["Female"], race=["White"], condition_or_disease=["influenza"])
+  → group by study_accession from the subjects
   → get_study_data(study_accession, resource="summary") for each unique study (in parallel)
   → get_assay_results(assay_type="file_paths", study_accession=[list_of_studies])
 ```
@@ -136,7 +136,7 @@ Issue independent calls in parallel to minimise latency:
 get_study_data(study_accession, resource="summary")        # overview, PI, funding
 get_study_data(study_accession, resource="arm")            # cohorts/treatment groups
 get_study_data(study_accession, resource="planned_visits") # visit schedule
-get_study_data(study_accession, resource="subjects")       # demographics
+get_study_data(study_accession, resource="demographic")    # demographics
 get_study_data(study_accession, resource="experiments")    # assay types
 get_study_data(study_accession, resource="adverse_events") # AE profile
 
@@ -207,10 +207,11 @@ zip when only a subset of files is needed.
 
 ### 7. Serology / Vaccine Response
 ```
-search_studies(condition_or_disease=["Influenza"], assay_method=["Neutralizing Antibody Titer Assay"])
-  → get_assay_results(assay_type="hai", study_accession=["SDY306", "SDY208"])
-  → get_assay_results(assay_type="neut_ab_titer", study_accession=["SDY306"])
-  → filter by study_time_collected_gte=-7, study_time_collected_lte=28
+search_studies(condition_or_disease=["influenza"], assay_method=["Neutralizing Antibody Titer Assay"])
+  → get_study_data_availability(study_accession="SDY180,SDY269")  # hai_result / neut_ab_titer_result > 0?
+  → get_assay_results(assay_type="hai", study_accession=["SDY180", "SDY269"], summarize=True,
+                      study_time_collected_gte=-7, study_time_collected_lte=28)
+  → get_assay_results(assay_type="neut_ab_titer", study_accession=["SDY180"], summarize=True)
 ```
 
 ## search_studies / search_subjects — v2 response shape and new parameters
@@ -394,9 +395,10 @@ even though it isn't a server-side facet. See the worked example in `immport://q
 
 study_accession_number, study_accession (string sort — do not use for recency),
 latest_data_release_date, latest_data_release_version_number, initial_data_release_date,
-initial_data_release_version_number, brief_title, min_age, max_age, condition_or_disease,
-research_focus, species, study_pi, actual_enrollment, planned_visit_total_count,
-shared_subject_count
+initial_data_release_version_number, study_size (sorted numerically), min_age, max_age,
+condition_or_disease, research_focus, species, program_name, actual_enrollment,
+planned_visit_total_count, shared_subject_count. Text fields (brief_title, brief_description,
+study_pi, arm_name) can't be sorted: the API answers "Invalid sortField" with the allowed list.
 
 ## sort_field (subject)
 

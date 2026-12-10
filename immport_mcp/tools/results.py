@@ -269,6 +269,45 @@ def _summarize_rows(
     return summary
 
 
+def _filter_rows_locally(rows: list[dict], sex: list[str] | None, numeric: dict[str, float | None]) -> list[dict]:
+    """Re-apply the time, subject-age and sex filters to the returned rows.
+
+    The data-query API applies them itself since ID-6727/ID-6730; older API versions ignored the
+    numeric ranges and failed on `sex`. Applying them again is a cheap safety net. A row without
+    the field doesn't match.
+    """
+    ops = {"": lambda v, x: v == x, "Gte": lambda v, x: v >= x, "Lte": lambda v, x: v <= x,
+           "Gt": lambda v, x: v > x, "Lt": lambda v, x: v < x}
+    checks = []
+    for key, bound in numeric.items():
+        if bound is None:
+            continue
+        for suffix in ("Gte", "Lte", "Gt", "Lt", ""):
+            if key.endswith(suffix):
+                checks.append((key[: len(key) - len(suffix)] if suffix else key, ops[suffix], bound))
+                break
+    wanted_sex = {v.lower() for v in sex} if sex else None
+    if not checks and not wanted_sex:
+        return rows
+    kept = []
+    for row in rows:
+        if wanted_sex is not None and str(row.get("gender") or row.get("sex") or "").lower() not in wanted_sex:
+            continue
+        ok = True
+        for field, op, bound in checks:
+            value = row.get(field)
+            try:
+                if value is None or not op(float(value), float(bound)):
+                    ok = False
+                    break
+            except (TypeError, ValueError):
+                ok = False
+                break
+        if ok:
+            kept.append(row)
+    return kept
+
+
 def _build_params(
     study_accession: list[str],
     arm_accession: list[str] | None = None,
@@ -395,6 +434,8 @@ def register(mcp: FastMCP) -> None:
             "the assay type exists in the study.\n\n"
             "Required: study_accession (list). Common filters: arm_accession, planned_visit_accession, "
             "subject_accession, measurement_technique, study_time_collected(_gte/_lte/_gt/_lt). "
+            "Text filters (sex, race, arm_name, species, ...) ignore case; accessions are matched exactly. "
+            "Rows carry sex as `gender`. "
             "Response-shrinking options: fields (project columns), name_contains (substring filter), "
             "summarize (per-group stats), limit/offset (paging) — these only shrink what's returned, "
             "not the upstream query cost, so real filters are still the best way to avoid timeouts.\n\n"
@@ -494,8 +535,9 @@ def register(mcp: FastMCP) -> None:
         ))
         except httpx.TimeoutException as exc:
             raise RuntimeError(
-                f"get_assay_results(assay_type='{assay_type}') timed out — the query likely matched "
-                "too many rows to assemble before the timeout. Narrow the request by combining "
+                f"get_assay_results(assay_type='{assay_type}') timed out. Some assay endpoints are slow "
+                "even for small studies (e.g. fcs_analyzed, elisa); large results also time out. Narrow "
+                "the request by combining "
                 "planned_visit_accession with arm_accession (the most reliable way to shrink the "
                 "result set), rather than filtering by either alone."
             ) from exc
@@ -504,8 +546,8 @@ def register(mcp: FastMCP) -> None:
             if status in (413, 500, 502, 503, 504):
                 raise RuntimeError(
                     f"get_assay_results(assay_type='{assay_type}') failed with HTTP {status} — this "
-                    "usually means the result set was too large to return in one call. Narrow with "
-                    "planned_visit_accession + arm_accession and retry."
+                    "often means the result set was too large to return in one call, or the upstream "
+                    "service is unavailable. Narrow with planned_visit_accession + arm_accession and retry."
                 ) from exc
             raise
 
@@ -513,6 +555,18 @@ def register(mcp: FastMCP) -> None:
             return rows  # unexpected non-list payload (e.g. an error envelope) — pass through as-is
 
         total_rows = len(rows)
+
+        rows = _filter_rows_locally(rows, sex, {
+            "studyTimeCollected": study_time_collected,
+            "studyTimeCollectedGte": study_time_collected_gte, "studyTimeCollectedLte": study_time_collected_lte,
+            "studyTimeCollectedGt": study_time_collected_gt, "studyTimeCollectedLt": study_time_collected_lt,
+            "minSubjectAge": min_subject_age,
+            "minSubjectAgeGte": min_subject_age_gte, "minSubjectAgeLte": min_subject_age_lte,
+            "minSubjectAgeGt": min_subject_age_gt, "minSubjectAgeLt": min_subject_age_lt,
+            "maxSubjectAge": max_subject_age,
+            "maxSubjectAgeGte": max_subject_age_gte, "maxSubjectAgeLte": max_subject_age_lte,
+            "maxSubjectAgeGt": max_subject_age_gt, "maxSubjectAgeLt": max_subject_age_lt,
+        })
 
         if name_contains:
             rows = _filter_name_contains(rows, default_name_field, name_contains)

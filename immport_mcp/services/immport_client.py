@@ -165,6 +165,27 @@ def shape_search_response(
     return shaped
 
 
+def api_error_message(path: str, response: httpx.Response) -> str:
+    """A short description of an API error for the tool result.
+
+    For 4xx the API's own message is included: it says what was wrong with the request
+    (e.g. "Invalid sortField. Allowed values: ..."), so the caller can correct it. For 5xx only
+    the status is given: those messages are server internals, not something to act on.
+    """
+    status = response.status_code
+    if status >= 500:
+        return f"ImmPort API error: HTTP {status} for {path}. The service failed or the request was too large; narrow it or retry."
+    detail = ""
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            detail = str(body.get("message") or body.get("error") or "")
+    except ValueError:
+        detail = response.text
+    detail = " ".join(detail.split())[:600]
+    return f"ImmPort API rejected the request: HTTP {status} for {path}" + (f": {detail}" if detail else ".")
+
+
 def _is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
@@ -214,7 +235,10 @@ async def api_get(
             exc.response.status_code,
             exc.response.text[:400],
         )
-        raise
+        # Same exception type (callers check status_code), but with a message the model can act on.
+        raise httpx.HTTPStatusError(
+            api_error_message(path, exc.response), request=exc.request, response=exc.response
+        ) from exc
     except Exception:
         log.warning("GET %s failed", path, exc_info=True)
         raise
